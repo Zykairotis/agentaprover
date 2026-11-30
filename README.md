@@ -107,7 +107,8 @@ button.
 | `--description TEXT` | What the command will do, in the requester's words. Shown under the title. |
 | `--requester NAME` | Name shown as the requester. Default: `$USER`. |
 | `--auth MODE` | `click`, `hold`, `password`, `hold+password`. |
-| `--hold-duration DURATION` | Hold length. Default: `2s`. Accepts `500ms`, `1.5s`, `1m`. |
+| `--remember DURATION` | With `--sudo`, keep the last sudo password in the kernel keyring for this long so a later request can reuse it. Default: `30m`; `0`/`none` disables. |
+| `--hold-duration DURATION` | Hold length. Default: `1.5s`. Accepts `500ms`, `1.5s`, `1m`. |
 | `--timeout DURATION` | Reject after this long. Default: `120s`; `0` or `none` disables. |
 | `--sudo` | Run through `sudo -S` instead of `pkexec`; the sudo password is typed into the approval window (one window, no second dialog). User defaults to root; combine with `--as USER`. |
 | `--as USER` | Run through `pkexec --user USER` (usually `root`). |
@@ -156,7 +157,7 @@ Optional: `$XDG_CONFIG_HOME/agentaprover/config.toml` (or
 ```toml
 [defaults]
 auth = "hold"
-hold_duration = "2s"
+hold_duration = "1.5s"
 timeout = "120s"
 
 [audit]
@@ -236,6 +237,13 @@ password field and `approve` passes the password to `sudo -S` over a private
 pipe. It is never logged, stored or put in argv. Caveats: `approve` briefly
 handles the plaintext password (the Polkit path never does), and the command's
 own stdin is empty because `sudo` owns that pipe.
+
+The last password that worked is kept in your Linux kernel keyring (memory
+only, never on disk, no daemon) for 30 minutes (`--remember`, or `remember` in
+the config). Next time, leave the field empty and hold the button for the hold
+duration to reuse it. Typing a password always wins and replaces the saved one,
+and a typed password needs only a click. A failed command forgets the saved
+password.
 
 ```sh
 approve --sudo --auth hold --reason "Restart nginx" -- systemctl restart nginx

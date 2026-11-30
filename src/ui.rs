@@ -66,6 +66,10 @@ const REJECT_TEXT_HOT: Color32 = Color32::from_rgb(0xff, 0xa8, 0xa8);
 pub struct Secret(String);
 
 impl Secret {
+    pub fn new(password: String) -> Self {
+        Self(password)
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -89,11 +93,11 @@ pub enum Decision {
 
 /// Show the approval window and block until the user decides, the request
 /// expires, or authentication fails.
-pub fn run(request: &Request) -> Result<Decision> {
+pub fn run(request: &Request, saved: Option<Secret>) -> Result<Decision> {
     let request = request.clone();
     let title = request.title.clone();
     let decision: Arc<Mutex<Option<Decision>>> = Arc::new(Mutex::new(None));
-    let app = ApproverApp::new(request, Arc::clone(&decision));
+    let app = ApproverApp::new(request, saved, Arc::clone(&decision));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -141,12 +145,18 @@ struct ApproverApp {
     auth_started: Option<Instant>,
     auth_error: Option<String>,
     password: String,
+    /// Last sudo password from the keyring; used when the field is left empty.
+    saved: Option<Secret>,
     password_focused: bool,
     finished: bool,
 }
 
 impl ApproverApp {
-    fn new(request: Request, decision: Arc<Mutex<Option<Decision>>>) -> Self {
+    fn new(
+        request: Request,
+        saved: Option<Secret>,
+        decision: Arc<Mutex<Option<Decision>>>,
+    ) -> Self {
         let deadline = request
             .timeout
             .and_then(|timeout| Instant::now().checked_add(timeout));
@@ -160,6 +170,7 @@ impl ApproverApp {
             auth_started: None,
             auth_error: None,
             password: String::new(),
+            saved,
             password_focused: false,
             finished: false,
         }
@@ -181,7 +192,7 @@ impl ApproverApp {
             return;
         }
 
-        if self.request.via_sudo && self.password.is_empty() {
+        if self.request.via_sudo && self.password.is_empty() && self.saved.is_none() {
             self.auth_error = Some("Enter your sudo password to continue.".to_string());
             return;
         }
@@ -199,10 +210,14 @@ impl ApproverApp {
             });
             ctx.request_repaint();
         } else {
-            let password = self
-                .request
-                .via_sudo
-                .then(|| Secret(std::mem::take(&mut self.password)));
+            let typed = std::mem::take(&mut self.password);
+            let password = self.request.via_sudo.then(|| {
+                if typed.is_empty() {
+                    self.saved.clone().unwrap_or_else(|| Secret::new(typed))
+                } else {
+                    Secret::new(typed)
+                }
+            });
             self.finish(ctx, Decision::Approved(password));
         }
     }
@@ -271,8 +286,19 @@ impl ApproverApp {
         }
     }
 
+    /// Hold modes require the gesture, except that a sudo password the user
+    /// typed just now is already a deliberate act: only reusing the saved
+    /// password needs the hold.
+    fn needs_hold(&self) -> bool {
+        self.request.auth.needs_hold() && (!self.request.via_sudo || self.reusing_saved_password())
+    }
+
+    fn reusing_saved_password(&self) -> bool {
+        self.saved.is_some() && self.password.is_empty()
+    }
+
     fn hold_progress(&self) -> f32 {
-        if !self.request.auth.needs_hold() || self.auth_rx.is_some() {
+        if !self.needs_hold() || self.auth_rx.is_some() {
             return 0.0;
         }
         let Some(started) = self.active_hold() else {
@@ -467,6 +493,11 @@ impl ApproverApp {
 
     /// Masked sudo password input; Enter approves in click modes.
     fn password_field(&mut self, ui: &mut Ui, ctx: &egui::Context, enabled: bool) {
+        let hint = if self.saved.is_some() {
+            "Leave empty to use the saved password"
+        } else {
+            "sudo password"
+        };
         let mut entered = false;
         egui::Frame::new()
             .fill(CODE_BG)
@@ -480,7 +511,7 @@ impl ApproverApp {
                         .password(true)
                         .frame(false)
                         .text_color(TEXT)
-                        .hint_text(RichText::new("sudo password").color(MUTED))
+                        .hint_text(RichText::new(hint).color(MUTED))
                         .desired_width(f32::INFINITY),
                 );
                 if !self.password_focused {
@@ -492,9 +523,8 @@ impl ApproverApp {
             });
         ui.add_space(PASSWORD_H - 34.0);
         if entered {
-            if self.request.auth.needs_hold() {
-                self.auth_error = Some("Hold the approve button to continue.".to_string());
-            } else {
+            // Hold modes ignore Enter: the hold gesture is the consent.
+            if !self.needs_hold() {
                 self.begin_approval(ctx);
             }
         }
@@ -502,7 +532,7 @@ impl ApproverApp {
     fn actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let busy = self.auth_rx.is_some();
         let enabled = !busy && !self.finished;
-        let needs_hold = self.request.auth.needs_hold();
+        let needs_hold = self.needs_hold();
         let time = ui.input(|input| input.time);
         if self.request.via_sudo {
             self.password_field(ui, ctx, enabled);
@@ -600,7 +630,10 @@ impl ApproverApp {
             } else if self.active_hold().is_some() {
                 ("Keep holding to approve.".to_string(), HOLD_HINT)
             } else {
-                (footer_text(&self.request), MUTED)
+                (
+                    footer_text(&self.request, self.reusing_saved_password()),
+                    MUTED,
+                )
             };
             if color == MUTED && !busy && self.auth_error.is_none() {
                 if let Some(deadline) = self.deadline {
@@ -651,7 +684,7 @@ impl eframe::App for ApproverApp {
                 )
             });
 
-            if self.request.auth.needs_hold() {
+            if self.needs_hold() {
                 if space_down {
                     match self.key_hold_started {
                         None => {
@@ -885,15 +918,16 @@ fn auth_text(request: &Request) -> String {
     }
 }
 
-fn footer_text(request: &Request) -> String {
+fn footer_text(request: &Request, reusing: bool) -> String {
     let hold = human_duration(request.hold_duration);
     let elevator = elevator(request);
     if request.via_sudo {
-        return match request.auth {
-            AuthMode::Hold | AuthMode::HoldPassword => {
-                format!("Enter your sudo password, then hold for {hold}.")
+        return match (reusing, request.auth) {
+            (true, AuthMode::Hold | AuthMode::HoldPassword) => {
+                format!("Hold for {hold} to use the saved sudo password.")
             }
-            _ => "Enter your sudo password, then approve.".to_string(),
+            (true, _) => "Approve to use the saved sudo password.".to_string(),
+            (false, _) => "Enter your sudo password, then approve.".to_string(),
         };
     }
     match (request.as_user.is_some(), request.auth) {

@@ -2,6 +2,7 @@ mod audit;
 mod cli;
 mod config;
 mod exec;
+mod keyring;
 mod polkit;
 mod request;
 mod ui;
@@ -11,10 +12,10 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 use clap::Parser;
 
-use crate::cli::{parse_duration, AuthMode, Cli, DEFAULT_HOLD, DEFAULT_TIMEOUT};
+use crate::cli::{parse_duration, AuthMode, Cli, DEFAULT_HOLD, DEFAULT_REMEMBER, DEFAULT_TIMEOUT};
 use crate::config::Config;
 use crate::request::Request;
-use crate::ui::Decision;
+use crate::ui::{Decision, Secret};
 
 /// The command was not run because the user rejected the request.
 const EXIT_REJECTED: i32 = 200;
@@ -73,6 +74,12 @@ fn run() -> Result<i32> {
         Some(timeout_duration)
     };
 
+    let remember = parse_duration(
+        cli.remember
+            .as_deref()
+            .or(config.defaults.remember.as_deref())
+            .unwrap_or(DEFAULT_REMEMBER),
+    )?;
     let program = match request::resolve_program(&cli.command[0]) {
         Ok(program) => program,
         Err(err) => {
@@ -131,7 +138,9 @@ fn run() -> Result<i32> {
         .or(config.audit.jsonl.clone())
         .map(expand_tilde);
 
-    let decision = match ui::run(&request) {
+    let remembering = cli.sudo && !remember.is_zero();
+    let saved = remembering.then(keyring::load).flatten().map(Secret::new);
+    let decision = match ui::run(&request, saved.clone()) {
         Ok(decision) => decision,
         Err(err) => {
             eprintln!("approve: {err:#}");
@@ -150,6 +159,9 @@ fn run() -> Result<i32> {
                     return Ok(EXIT_INTERNAL);
                 }
             };
+            if remembering {
+                remember_password(password.as_ref(), saved.as_ref(), code, remember);
+            }
             ("approved", code)
         }
         Decision::Rejected => {
@@ -168,6 +180,25 @@ fn run() -> Result<i32> {
 
     write_audit(&log_path, &request, decision_name, exit_code);
     Ok(exit_code)
+}
+
+/// Keep a newly typed password that worked; forget a saved one that did not.
+/// A failing command also forgets it, since a wrong password cannot be told
+/// apart from a command error; the user simply types it again.
+fn remember_password(
+    used: Option<&Secret>,
+    saved: Option<&Secret>,
+    exit_code: i32,
+    ttl: std::time::Duration,
+) {
+    let Some(used) = used else { return };
+    if exit_code != 0 {
+        if saved == Some(used) {
+            keyring::clear();
+        }
+    } else if saved != Some(used) {
+        keyring::save(used.expose(), ttl);
+    }
 }
 
 fn write_audit(log_path: &Option<PathBuf>, request: &Request, decision: &str, exit_code: i32) {

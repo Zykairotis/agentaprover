@@ -31,6 +31,7 @@ dependencies = [
  "anyhow",
  "clap",
  "eframe",
+ "libc",
  "serde",
  "serde_json",
  "toml",

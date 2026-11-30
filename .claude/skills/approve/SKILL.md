@@ -59,6 +59,10 @@ agent is available). Never write `sudo` in the command itself; use the flag:
 approve --sudo --reason "Restart nginx" -- systemctl restart nginx
 ```
 
+The user types the sudo password in the approve window; the last good one is
+kept in the kernel keyring for 30 minutes and reused by holding the button.
+You never see or pass a password.
+
 ## Writing the description and reason
 
 Always pass `--description`: one or two plain sentences saying what the command

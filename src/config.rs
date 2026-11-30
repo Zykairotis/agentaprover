@@ -16,6 +16,7 @@ pub struct Defaults {
     pub auth: Option<String>,
     pub hold_duration: Option<String>,
     pub timeout: Option<String>,
+    pub remember: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

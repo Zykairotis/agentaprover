@@ -7,8 +7,9 @@ use clap::Parser;
 /// Polkit action used for the password step. The matching policy file lives in
 /// `data/org.agentaprover.approve.policy` and must be installed system-wide.
 pub const DEFAULT_ACTION_ID: &str = "org.agentaprover.approve";
-pub const DEFAULT_HOLD: &str = "2s";
+pub const DEFAULT_HOLD: &str = "1.5s";
 pub const DEFAULT_TIMEOUT: &str = "120s";
+pub const DEFAULT_REMEMBER: &str = "30m";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
@@ -101,6 +102,10 @@ pub struct Cli {
     /// typed into the approval window (user defaults to root; combine with --as).
     #[arg(long)]
     pub sudo: bool,
+    /// How long `--sudo` remembers the last password so a later request can
+    /// reuse it (for example 30m; 0 or "none" disables). Default 30m.
+    #[arg(long, value_name = "DURATION")]
+    pub remember: Option<String>,
     /// Working directory for the command.
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
