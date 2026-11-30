@@ -31,6 +31,7 @@ const BUTTON_RADIUS: u8 = 9;
 const APPROVE_W: f32 = 164.0;
 const REJECT_W: f32 = 84.0;
 const FOOTER_H: f32 = 32.0;
+const PASSWORD_H: f32 = 40.0;
 const ICON_W: f32 = 26.0;
 const ICON_H: f32 = 32.0;
 const ICON_TEXT_GAP: f32 = 44.0;
@@ -60,10 +61,27 @@ const REJECT_FILL_PRESSED: Color32 = Color32::from_rgb(0x3d, 0x26, 0x2b);
 const REJECT_BORDER_HOT: Color32 = Color32::from_rgb(0x8a, 0x4a, 0x52);
 const REJECT_TEXT_HOT: Color32 = Color32::from_rgb(0xff, 0xa8, 0xa8);
 
+/// A password that never appears in `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
 /// What the caller should do after the window closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    Approved,
+    /// Carries the sudo password when the request uses `--sudo`.
+    Approved(Option<Secret>),
     Rejected,
     TimedOut,
     AuthFailed(String),
@@ -122,6 +140,8 @@ struct ApproverApp {
     auth_rx: Option<mpsc::Receiver<AuthOutcome>>,
     auth_started: Option<Instant>,
     auth_error: Option<String>,
+    password: String,
+    password_focused: bool,
     finished: bool,
 }
 
@@ -139,6 +159,8 @@ impl ApproverApp {
             auth_rx: None,
             auth_started: None,
             auth_error: None,
+            password: String::new(),
+            password_focused: false,
             finished: false,
         }
     }
@@ -159,6 +181,10 @@ impl ApproverApp {
             return;
         }
 
+        if self.request.via_sudo && self.password.is_empty() {
+            self.auth_error = Some("Enter your sudo password to continue.".to_string());
+            return;
+        }
         // `pkexec` performs its own privileged authorization, so asking Polkit
         // for this process as well would prompt for the password twice.
         if self.request.auth.needs_password() && self.request.as_user.is_none() {
@@ -173,7 +199,11 @@ impl ApproverApp {
             });
             ctx.request_repaint();
         } else {
-            self.finish(ctx, Decision::Approved);
+            let password = self
+                .request
+                .via_sudo
+                .then(|| Secret(std::mem::take(&mut self.password)));
+            self.finish(ctx, Decision::Approved(password));
         }
     }
 
@@ -197,7 +227,7 @@ impl ApproverApp {
                 self.auth_rx = None;
                 self.resume_timeout();
                 match outcome {
-                    AuthOutcome::Authorized => self.finish(ctx, Decision::Approved),
+                    AuthOutcome::Authorized => self.finish(ctx, Decision::Approved(None)),
                     AuthOutcome::Denied(message) => {
                         self.auth_error = Some(sanitize(&message));
                         self.hold_started = None;
@@ -272,7 +302,12 @@ impl ApproverApp {
         paint_card(ui.painter(), card);
 
         let inner = card.shrink(PADDING);
-        let actions_h = BUTTON_H + 10.0 + FOOTER_H;
+        let password_h = if self.request.via_sudo {
+            PASSWORD_H
+        } else {
+            0.0
+        };
+        let actions_h = password_h + BUTTON_H + 10.0 + FOOTER_H;
         let actions_rect = Rect::from_min_max(
             Pos2::new(inner.left(), inner.bottom() - actions_h),
             inner.max,
@@ -430,12 +465,48 @@ impl ApproverApp {
             });
     }
 
+    /// Masked sudo password input; Enter approves in click modes.
+    fn password_field(&mut self, ui: &mut Ui, ctx: &egui::Context, enabled: bool) {
+        let mut entered = false;
+        egui::Frame::new()
+            .fill(CODE_BG)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(BUTTON_RADIUS))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                let field = ui.add_enabled(
+                    enabled,
+                    egui::TextEdit::singleline(&mut self.password)
+                        .password(true)
+                        .frame(false)
+                        .text_color(TEXT)
+                        .hint_text(RichText::new("sudo password").color(MUTED))
+                        .desired_width(f32::INFINITY),
+                );
+                if !self.password_focused {
+                    field.request_focus();
+                    self.password_focused = true;
+                }
+                entered =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            });
+        ui.add_space(PASSWORD_H - 34.0);
+        if entered {
+            if self.request.auth.needs_hold() {
+                self.auth_error = Some("Hold the approve button to continue.".to_string());
+            } else {
+                self.begin_approval(ctx);
+            }
+        }
+    }
     fn actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let busy = self.auth_rx.is_some();
         let enabled = !busy && !self.finished;
         let needs_hold = self.request.auth.needs_hold();
         let time = ui.input(|input| input.time);
-
+        if self.request.via_sudo {
+            self.password_field(ui, ctx, enabled);
+        }
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), BUTTON_H),
             Layout::right_to_left(Align::Center),
@@ -571,7 +642,7 @@ impl eframe::App for ApproverApp {
 
         // Keyboard equivalent of the approve button: Enter/Space activates it,
         // and hold modes require the key to be held for the same duration.
-        if self.auth_rx.is_none() {
+        if self.auth_rx.is_none() && !ctx.wants_keyboard_input() {
             let (enter, space_pressed, space_down) = ctx.input(|input| {
                 (
                     input.key_pressed(egui::Key::Enter),
@@ -791,11 +862,17 @@ fn field(ui: &mut Ui, name: &str, value: &str, monospace: bool) {
     }
 }
 
+fn elevator(request: &Request) -> &'static str {
+    if request.via_sudo {
+        "sudo"
+    } else {
+        "pkexec"
+    }
+}
 fn privileges_text(request: &Request) -> String {
     match request.as_user.as_deref() {
         None => "Normal user".to_string(),
-        Some("root") => "Root (via pkexec)".to_string(),
-        Some(user) => format!("{user} (via pkexec)"),
+        Some(user) => format!("{user} (via {})", elevator(request)),
     }
 }
 
@@ -810,12 +887,21 @@ fn auth_text(request: &Request) -> String {
 
 fn footer_text(request: &Request) -> String {
     let hold = human_duration(request.hold_duration);
+    let elevator = elevator(request);
+    if request.via_sudo {
+        return match request.auth {
+            AuthMode::Hold | AuthMode::HoldPassword => {
+                format!("Enter your sudo password, then hold for {hold}.")
+            }
+            _ => "Enter your sudo password, then approve.".to_string(),
+        };
+    }
     match (request.as_user.is_some(), request.auth) {
         (true, AuthMode::Click) | (true, AuthMode::Password) => {
-            "pkexec will request authorization after you approve.".to_string()
+            format!("{elevator} will request authorization after you approve.")
         }
         (true, AuthMode::Hold) | (true, AuthMode::HoldPassword) => {
-            format!("Hold for {hold}; pkexec will then request authorization.")
+            format!("Hold for {hold}; {elevator} will then request authorization.")
         }
         (false, AuthMode::Click) => "The command runs only after you approve it.".to_string(),
         (false, AuthMode::Hold) => format!("Hold for {hold} to approve."),

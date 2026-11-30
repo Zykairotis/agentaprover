@@ -97,7 +97,8 @@ fn run() -> Result<i32> {
         .as_user
         .clone()
         .map(|user| user.trim().to_string())
-        .filter(|user| !user.is_empty());
+        .filter(|user| !user.is_empty())
+        .or_else(|| cli.sudo.then(|| "root".to_string()));
 
     let args = cli.command[1..].to_vec();
     let command_display = request::display_argv(&cli.command);
@@ -116,6 +117,7 @@ fn run() -> Result<i32> {
         hold_duration,
         timeout,
         as_user,
+        via_sudo: cli.sudo,
         program,
         args,
         command_display,
@@ -139,8 +141,8 @@ fn run() -> Result<i32> {
     };
 
     let (decision_name, exit_code) = match decision {
-        Decision::Approved => {
-            let code = match exec::execute(&request) {
+        Decision::Approved(password) => {
+            let code = match exec::execute(&request, password.as_ref()) {
                 Ok(code) => code,
                 Err(err) => {
                     eprintln!("approve: {err:#}");

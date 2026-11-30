@@ -109,6 +109,7 @@ button.
 | `--auth MODE` | `click`, `hold`, `password`, `hold+password`. |
 | `--hold-duration DURATION` | Hold length. Default: `2s`. Accepts `500ms`, `1.5s`, `1m`. |
 | `--timeout DURATION` | Reject after this long. Default: `120s`; `0` or `none` disables. |
+| `--sudo` | Run through `sudo -S` instead of `pkexec`; the sudo password is typed into the approval window (one window, no second dialog). User defaults to root; combine with `--as USER`. |
 | `--as USER` | Run through `pkexec --user USER` (usually `root`). |
 | `--cwd DIR` | Working directory for the command. Default: current directory. |
 | `--log FILE` | Append one JSON line per decision. |
@@ -226,6 +227,19 @@ make uninstall-skill
 ```
 
 `make install-all` installs the binary, the Polkit policy and the skill.
+
+## sudo mode
+
+`--as root` uses `pkexec` and the system Polkit dialog. If you prefer `sudo`,
+or have no Polkit agent, use `--sudo`: the approval window shows a masked
+password field and `approve` passes the password to `sudo -S` over a private
+pipe. It is never logged, stored or put in argv. Caveats: `approve` briefly
+handles the plaintext password (the Polkit path never does), and the command's
+own stdin is empty because `sudo` owns that pipe.
+
+```sh
+approve --sudo --auth hold --reason "Restart nginx" -- systemctl restart nginx
+```
 
 ## Security model
 

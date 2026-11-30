@@ -20,6 +20,8 @@ pub struct Request {
     pub hold_duration: Duration,
     pub timeout: Option<Duration>,
     pub as_user: Option<String>,
+    /// Elevate with `sudo -S` (password typed into the approval window) instead of `pkexec`.
+    pub via_sudo: bool,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub command_display: String,

@@ -45,11 +45,18 @@ Minimal form (defaults to `click` auth, 120 s timeout):
 approve --reason "Remove the temporary build directory" -- rm -rf ./tmp/build
 ```
 
-Root:
+Root (system Polkit dialog; no terminal needed):
 
 ```sh
 approve --reason "Restart nginx" --auth hold+password --as root -- \
   systemctl restart nginx
+```
+
+Root via sudo (password is typed into the approve window; use when no Polkit
+agent is available). Never write `sudo` in the command itself; use the flag:
+
+```sh
+approve --sudo --reason "Restart nginx" -- systemctl restart nginx
 ```
 
 ## Writing the description and reason

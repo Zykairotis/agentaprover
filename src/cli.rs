@@ -97,6 +97,10 @@ pub struct Cli {
     #[arg(long = "as", value_name = "USER")]
     pub as_user: Option<String>,
 
+    /// Run the command through `sudo` instead of `pkexec`. The sudo password is
+    /// typed into the approval window (user defaults to root; combine with --as).
+    #[arg(long)]
+    pub sudo: bool,
     /// Working directory for the command.
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,

@@ -1,17 +1,34 @@
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result};
 
 use crate::request::Request;
+use crate::ui::Secret;
 
 /// Run the approved command with the caller's stdio, so output streams straight
 /// back to the agent or script that invoked `approve`.
-pub fn execute(request: &Request) -> Result<i32> {
+///
+/// With `--sudo`, `password` is written to `sudo -S` over a private pipe. The
+/// command's own stdin is then empty, because sudo owns that pipe.
+pub fn execute(request: &Request, password: Option<&Secret>) -> Result<i32> {
     let mut command = build(request);
-    let status = command
-        .status()
-        .with_context(|| format!("could not execute {}", request.program.display()))?;
+    let context = || format!("could not execute {}", request.program.display());
+    let status = match password {
+        Some(password) if request.via_sudo => {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .spawn()
+                .with_context(context)?;
+            if let Some(mut stdin) = child.stdin.take() {
+                // A closed pipe just means sudo did not need the password.
+                let _ = writeln!(stdin, "{}", password.expose());
+            }
+            child.wait().with_context(context)?
+        }
+        _ => command.status().with_context(context)?,
+    };
 
     Ok(exit_code(status))
 }
@@ -20,7 +37,14 @@ pub fn execute(request: &Request) -> Result<i32> {
 /// separator: it treats the first non-option as the program, so a literal `--`
 /// would make it try to execute a program named `--`.
 fn build(request: &Request) -> Command {
-    let mut command = if let Some(user) = &request.as_user {
+    let mut command = if let (true, Some(user)) = (request.via_sudo, &request.as_user) {
+        let mut command = Command::new("sudo");
+        command
+            .args(["-S", "-p", "", "-u", user, "--"])
+            .arg(&request.program)
+            .args(&request.args);
+        command
+    } else if let Some(user) = &request.as_user {
         let mut command = Command::new("pkexec");
         command
             .arg("--user")
@@ -66,6 +90,7 @@ mod tests {
             hold_duration: Duration::from_secs(2),
             timeout: None,
             as_user: None,
+            via_sudo: false,
             program: PathBuf::from(program),
             args: Vec::new(),
             command_display: program.into(),
@@ -76,12 +101,39 @@ mod tests {
 
     #[test]
     fn propagates_success() {
-        assert_eq!(execute(&request_for("/bin/true")).unwrap(), 0);
+        assert_eq!(execute(&request_for("/bin/true"), None).unwrap(), 0);
     }
 
     #[test]
     fn propagates_child_exit_code() {
-        assert_eq!(execute(&request_for("/bin/false")).unwrap(), 1);
+        assert_eq!(execute(&request_for("/bin/false"), None).unwrap(), 1);
+    }
+
+    #[test]
+    fn builds_sudo_stdin_argv() {
+        let mut request = request_for("/usr/bin/true");
+        request.as_user = Some("root".into());
+        request.via_sudo = true;
+        request.args = vec!["--flag".into()];
+        let command = build(&request);
+        assert_eq!(command.get_program(), "sudo");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-S",
+                "-p",
+                "",
+                "-u",
+                "root",
+                "--",
+                "/usr/bin/true",
+                "--flag"
+            ]
+        );
     }
 
     #[test]
