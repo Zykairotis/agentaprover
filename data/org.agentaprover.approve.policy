@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>agentaprover</vendor>
+
+  <!--
+    This action grants no privileges. It exists only to make Polkit require the
+    local user's password for a command-approval request. Root execution is
+    handled separately by pkexec (org.freedesktop.policykit.exec).
+  -->
+  <action id="org.agentaprover.approve">
+    <description>Approve and run a command</description>
+    <message>Authentication is required to approve this command request</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

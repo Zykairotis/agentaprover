@@ -1,0 +1,12 @@
+# Nested reference clone: has its own .git and upstream history
+/agent_references/cmd-polkit/
+
+# Rust build artifacts
+/target/
+
+# Local tooling
+/.venv/
+
+# Reference material is local-only, not published
+/agent_references/
+/reference ui/
